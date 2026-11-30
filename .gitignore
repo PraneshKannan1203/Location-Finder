@@ -1,0 +1,33 @@
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+service_account.json
+credentials*.json
+domain_cache.json
+
+# Databases & runtime folders
+*.db
+*.sqlite
+uploads/
+outputs/
+results/
+
+# Virtual environment
+venv/
+.venv/
+env/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Processed output files & test outputs
+*_with_location.xlsx
+*_with_location.csv
+output/
+
+# macOS system files
+.DS_Store
