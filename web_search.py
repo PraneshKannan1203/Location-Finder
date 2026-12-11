@@ -19,7 +19,7 @@ from google.genai import types as genai_types
 
 from ai_extractor import QuotaExhaustedError, _is_quota_error
 from config import GEMINI_API_KEY, GEMINI_MODEL
-from extractors import clean_address_text, derive_state
+from extractors import clean_address_text, derive_state, is_city_name, normalize_city
 
 DIRECTORY_DOMAINS = (
     "indiamart.com",
@@ -168,8 +168,9 @@ async def search_company_web(
                 return None, reason
 
             pin = re.sub(r"\D", "", str(obj.get("pincode") or ""))
-            city = str(obj.get("city") or "").strip()
-            state = str(obj.get("state") or "").strip() or derive_state(pin, city)
+            city = normalize_city(str(obj.get("city") or "").strip())
+            raw_state = str(obj.get("state") or "").strip()
+            state = derive_state(pin, city) or (raw_state if not is_city_name(raw_state) else "")
             cleaned_addr = clean_address_text(str(obj.get("address") or ""))
 
             return {
@@ -196,7 +197,9 @@ async def search_company_web(
                     delay = (2.0 ** attempt) * 2.0 + random.uniform(0.2, 1.5)
                     await asyncio.sleep(delay)
                     continue
-                raise QuotaExhaustedError(str(exc)[:200]) from exc
-            return None, f"error: {type(exc).__name__}"
+                raise QuotaExhaustedError(str(exc)) from exc
+            err_reason = f"error: {type(exc).__name__}: {str(exc)}"
+            print(f"    [Stage 4 WebSearch] {domain} -> {err_reason}")
+            return None, err_reason
 
     return None, "not_found"
