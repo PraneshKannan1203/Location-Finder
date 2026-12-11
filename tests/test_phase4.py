@@ -48,6 +48,11 @@ def test_sheet_columns_exact_order():
         "Status",
         "Needs Review",
         "Processed At",
+        "Business Type",
+        "Type Confidence",
+        "Type Evidence",
+        "Website Status",
+        "Website Reason",
     ]
 
 
@@ -83,6 +88,11 @@ def test_format_sheet_row_cleans_none_and_nan():
         "ok",
         "FALSE",
         "2026-11-28 00:00:00 UTC",
+        "",
+        "",
+        "",
+        "",
+        "",
     ]
 
 

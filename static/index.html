@@ -691,8 +691,8 @@
         <h1>Employee sign in</h1>
 
         <div style="margin-bottom:14px;">
-          <label for="email-input" class="field-label">Company email *</label>
-          <input type="email" id="email-input" class="text-input" placeholder="yourname@company.com" autocomplete="email" />
+          <label for="email-input" class="field-label">Email *</label>
+          <input type="text" id="email-input" class="text-input" placeholder="yourname@company.com" autocomplete="email" />
         </div>
 
         <label for="pwd-input" class="field-label">Password *</label>
@@ -782,6 +782,8 @@
         <div class="download-row">
           <button type="button" class="btn btn-black" id="download-csv-btn" disabled>Download CSV</button>
           <button type="button" class="btn btn-outline" id="download-xlsx-btn" disabled>Download Excel</button>
+          <button type="button" class="btn btn-outline" id="download-dead-btn" disabled>Download dead links</button>
+          <button type="button" class="btn btn-primary hidden" id="resume-btn" style="height:44px;">Resume interrupted job</button>
           <button type="button" class="btn btn-outline hidden" id="retry-waiting-btn">Retry waiting rows</button>
         </div>
       </div>
@@ -797,6 +799,8 @@
           <button type="button" class="pill-btn" data-filter="found" id="pill-found">Found 0</button>
           <button type="button" class="pill-btn" data-filter="needs_review" id="pill-review">Needs review 0</button>
           <button type="button" class="pill-btn" data-filter="not_found" id="pill-notfound">Not found 0</button>
+          <button type="button" class="pill-btn" data-filter="website_down" id="pill-down">Website down 0</button>
+          <button type="button" class="pill-btn" data-filter="parked" id="pill-parked">Parked 0</button>
         </div>
       </div>
 
@@ -805,6 +809,7 @@
           <thead>
             <tr>
               <th>Company</th>
+              <th>Type</th>
               <th>Address</th>
               <th>City</th>
               <th>Pincode</th>
@@ -813,7 +818,7 @@
             </tr>
           </thead>
           <tbody id="results-tbody">
-            <tr class="empty-row"><td colspan="6">Upload a file and start extraction to see results.</td></tr>
+            <tr class="empty-row"><td colspan="7">Upload a file and start extraction to see results.</td></tr>
           </tbody>
         </table>
       </div>
@@ -844,6 +849,11 @@
         <label for="modal-pincode" class="field-label">Pincode</label>
         <input type="text" id="modal-pincode" class="text-input mono" />
       </div>
+    </div>
+
+    <div class="modal-group">
+      <div class="field-label">Reason for Review</div>
+      <div class="evidence-box mono" id="modal-reason" style="max-height:none;">–</div>
     </div>
 
     <div class="modal-group">
@@ -919,7 +929,7 @@ $("login-btn").addEventListener("click", async () => {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      $("login-error").textContent = err.detail || "Invalid email or password.";
+      $("login-error").textContent = err.detail || `Login failed (HTTP ${res.status}). Check that the backend server is running.`;
       show("login-error");
       void card.offsetWidth;
       card.classList.add("shake");
@@ -982,6 +992,12 @@ async function uploadSelectedFile(file) {
       headers: { Authorization: "Bearer " + token },
       body: form,
     });
+    if (res.status === 401) {
+      token = "";
+      localStorage.removeItem("clf_token");
+      checkAuth();
+      return;
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.detail || "Upload failed");
@@ -994,6 +1010,7 @@ async function uploadSelectedFile(file) {
     $("start-btn").disabled = false;
     $("download-csv-btn").disabled = true;
     $("download-xlsx-btn").disabled = true;
+    $("download-dead-btn").disabled = true;
     allRows = [];
     renderTable();
   } catch (e) {
@@ -1034,6 +1051,7 @@ $("start-btn").addEventListener("click", async () => {
     $("start-btn").disabled = false;
     return;
   }
+  $("download-dead-btn").disabled = true;
 
   startPolling(currentJobId);
 });
@@ -1068,7 +1086,18 @@ function startPolling(jobId) {
 function updateJobCard(job) {
   const total = job.total || 0;
   const processed = job.processed || 0;
-  const pct = total > 0 ? Math.round((processed / total) * 100) : 0;
+  const checked = job.checked || 0;
+  const working = job.working || 0;
+  const down = job.down || 0;
+  const locatingTotal = job.locating_total || total;
+  const located = job.located || 0;
+
+  let pct = total > 0 ? Math.round((processed / total) * 100) : 0;
+  if (job.stage === "checking" && total > 0) {
+    pct = Math.round((checked / total) * 100);
+  } else if (job.stage === "locating" && locatingTotal > 0) {
+    pct = Math.round((located / locatingTotal) * 100);
+  }
 
   $("progress-fill").style.width = pct + "%";
   $("progress-bar-wrap").setAttribute("aria-valuenow", String(pct));
@@ -1076,33 +1105,52 @@ function updateJobCard(job) {
   const foundCount = job.found || 0;
   const reviewCount = job.needs_review || 0;
   const notFoundCount = (job.not_found || 0) + (job.error || 0);
+  const downCount = job.website_down || 0;
+  const parkedCount = job.parked || 0;
 
   $("cnt-found").textContent = foundCount;
   $("cnt-review").textContent = reviewCount;
-  $("cnt-notfound").textContent = notFoundCount;
+  $("cnt-notfound").textContent = notFoundCount + downCount + parkedCount;
 
   $("pill-all").textContent = `All ${allRows.length || total}`;
   $("pill-found").textContent = `Found ${foundCount}`;
   $("pill-review").textContent = `Needs review ${reviewCount}`;
   $("pill-notfound").textContent = `Not found ${notFoundCount}`;
+  $("pill-down").textContent = `Website down ${downCount}`;
+  $("pill-parked").textContent = `Parked ${parkedCount}`;
 
   const chip = $("job-status-chip");
-  if (job.status === "done") {
+  hide("resume-btn");
+  if (job.stage === "completed" || job.status === "done") {
     chip.textContent = "Completed";
     chip.className = "chip chip-found";
     $("progress-label").textContent = `Completed — ${processed} of ${total} websites processed`;
     $("download-csv-btn").disabled = false;
     $("download-xlsx-btn").disabled = false;
+    $("download-dead-btn").disabled = false;
     if ((job.pending || 0) > 0) show("retry-waiting-btn");
     else hide("retry-waiting-btn");
-  } else if (job.status === "error") {
+  } else if (job.stage === "interrupted" || job.status === "interrupted") {
+    chip.textContent = "Interrupted";
+    chip.className = "chip chip-review";
+    $("progress-label").textContent = `Interrupted — ${processed} of ${total} websites processed`;
+    show("resume-btn");
+  } else if (job.status === "error" || job.stage === "error") {
     chip.textContent = "Error";
     chip.className = "chip chip-notfound";
     $("progress-label").textContent = job.error_message || "Job failed";
-  } else if (job.status === "running") {
-    chip.textContent = "Processing";
+  } else if (job.stage === "checking") {
+    chip.textContent = "Checking";
     chip.className = "chip chip-review";
-    $("progress-label").textContent = `Processing ${processed}/${total} websites`;
+    $("progress-label").textContent = `Checking websites: ${checked} / ${total} · ${working} working · ${down} down`;
+  } else if (job.stage === "classifying") {
+    chip.textContent = "Classifying";
+    chip.className = "chip chip-review";
+    $("progress-label").textContent = "Classifying businesses (B2B / B2C / Services)…";
+  } else if (job.stage === "locating" || job.status === "running") {
+    chip.textContent = "Locating";
+    chip.className = "chip chip-review";
+    $("progress-label").textContent = `Finding locations: ${located} / ${locatingTotal}`;
   } else {
     chip.textContent = "Waiting";
     chip.className = "chip chip-waiting";
@@ -1128,6 +1176,8 @@ function statusChipHtml(row) {
   if (row.status === "found") return `<span class="chip chip-found">Found</span>`;
   if (row.status === "needs_review") return `<span class="chip chip-review">Needs review</span>`;
   if (row.status === "pending") return `<span class="chip chip-review">Waiting, will retry</span>`;
+  if (row.status === "website_down") return `<span class="chip chip-notfound">Website down</span>`;
+  if (row.status === "parked") return `<span class="chip chip-notfound">Parked</span>`;
   if (row.status === "error") return `<span class="chip chip-notfound">Error</span>`;
   return `<span class="chip chip-notfound">Not found</span>`;
 }
@@ -1147,7 +1197,7 @@ function renderTable() {
   });
 
   if (!filtered.length) {
-    tbody.innerHTML = `<tr class="empty-row"><td colspan="6">No rows to display.</td></tr>`;
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="7">No rows to display.</td></tr>`;
     return;
   }
 
@@ -1155,17 +1205,39 @@ function renderTable() {
     const reviewBtn = r.status === "needs_review"
       ? `<button type="button" class="btn btn-outline btn-sm" onclick="openReviewModal(${r.index})">Review</button>`
       : "";
+    const reasonVal = (r.status === "needs_review" && r.needs_review_reason)
+      ? r.needs_review_reason
+      : ((r.status === "website_down" || r.status === "parked") ? (r.stage0_reason || r.error) : "");
+    const reasonText = reasonVal
+      ? `<span class="mono" style="font-size:12px;color:var(--muted);">${escapeHtml(reasonVal)}</span>`
+      : "";
+    const addrDisplay = escapeHtml(r.full_address || r.address) || (reasonText ? "" : "–");
     return `
       <tr>
         <td>${escapeHtml(r.company_name) || "–"}</td>
-        <td class="td-address">${escapeHtml(r.address) || "–"}</td>
+        <td>${typeBadgeHtml(r)}</td>
+        <td class="td-address">${addrDisplay || escapeHtml(r.stage0_reason || r.error) || "–"}</td>
         <td>${escapeHtml(r.city) || "–"}</td>
         <td class="td-mono">${escapeHtml(r.pincode) || "–"}</td>
         <td class="td-mono">${escapeHtml(r.source) || "–"}</td>
-        <td class="td-status"><div class="status-wrap">${statusChipHtml(r)}${reviewBtn}</div></td>
+        <td class="td-status"><div class="status-wrap">${statusChipHtml(r)}${reasonText}${reviewBtn}</div></td>
       </tr>
     `;
   }).join("");
+}
+
+/* ── Business-type badge ─────────────────────────────────── */
+function typeBadgeHtml(r) {
+  const t = r.business_type || "";
+  if (!t) return "–";
+  const colors = {
+    "B2B": "#1d4ed8", "B2C": "#15803d", "Services": "#9333ea", "B2B + B2C": "#0e7490", "Unknown": "#6b7280",
+  };
+  const color = colors[t] || "#6b7280";
+  const conf = r.business_type_confidence ? ` · ${r.business_type_confidence} confidence` : "";
+  const tip = `${r.business_type_evidence || ""}${conf}${r.business_type_method ? " · " + r.business_type_method : ""}`;
+  const faded = (r.business_type_confidence === "low" && t !== "Unknown") ? "opacity:.65;" : "";
+  return `<span title="${escapeHtml(tip)}" style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600;color:#fff;background:${color};${faded}">${escapeHtml(t)}</span>`;
 }
 
 /* ── Review Modal ────────────────────────────────────────── */
@@ -1177,6 +1249,7 @@ window.openReviewModal = function(idx) {
   $("modal-address").value = row.address || "";
   $("modal-city").value = row.city || "";
   $("modal-pincode").value = row.pincode || "";
+  $("modal-reason").textContent = row.needs_review_reason || "–";
   $("modal-evidence").textContent = row.evidence || "–";
   const srcLink = $("modal-source-url");
   if (row.source_url) {
@@ -1248,6 +1321,25 @@ async function downloadResult(fmt) {
 
 $("download-csv-btn").addEventListener("click", () => downloadResult("csv"));
 $("download-xlsx-btn").addEventListener("click", () => downloadResult("xlsx"));
+$("download-dead-btn").addEventListener("click", async () => {
+  if (!currentJobId) return;
+  const res = await fetch(`/api/jobs/${currentJobId}/download-dead-links`, {
+    headers: { Authorization: "Bearer " + token },
+  });
+  if (!res.ok) {
+    alert("Download failed: " + res.statusText);
+    return;
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `dead_links_${currentJobId}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+});
 $("retry-waiting-btn").addEventListener("click", async () => {
   if (!currentJobId) return;
   const btn = $("retry-waiting-btn");
@@ -1265,7 +1357,46 @@ $("retry-waiting-btn").addEventListener("click", async () => {
   }
 });
 
+$("resume-btn").addEventListener("click", async () => {
+  if (!currentJobId) return;
+  const btn = $("resume-btn");
+  btn.disabled = true;
+  btn.textContent = "Resuming…";
+  try {
+    const res = await fetch(`/api/jobs/${currentJobId}/resume`, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token },
+    });
+    if (res.ok) startPolling(currentJobId);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Resume interrupted job";
+  }
+});
+
+async function loadLatestJob() {
+  if (!token) return;
+  try {
+    const r = await fetch("/api/jobs", { headers: { Authorization: "Bearer " + token } });
+    if (r.status === 401) {
+      token = "";
+      localStorage.removeItem("clf_token");
+      checkAuth();
+      return;
+    }
+    if (!r.ok) return;
+    const data = await r.json();
+    const jobs = data.jobs || [];
+    if (jobs.length > 0 && jobs[0].stage === "interrupted") {
+      currentJobId = jobs[0].job_id;
+      $("job-id-label").textContent = `Job ${currentJobId}`;
+      startPolling(currentJobId);
+    }
+  } catch {}
+}
+
 checkAuth();
+loadLatestJob();
 </script>
 </body>
 </html>

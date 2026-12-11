@@ -11,6 +11,15 @@ import pytest
 from pydantic import ValidationError
 
 from find_company_location import LocationResult, company_name_from_domain, domain_of, normalize
+from extractors import (
+    clean_address_text,
+    extract_indian_address_regex,
+    format_full_address,
+    looks_like_street_address,
+    split_leading_legal_name,
+    strip_trailing_geo,
+)
+from pipeline import _finalize_result
 
 
 # ---------------------------------------------------------------------------
@@ -227,3 +236,98 @@ class TestLocationResultPydantic:
             "source_url", "evidence", "confidence",
         }
         assert expected_keys.issubset(d.keys())
+
+
+class TestAddressCleaning:
+    def test_kaya_strips_question_heading_and_trailing_email(self):
+        raw = "WHAT IS THE REGISTERED OFFICE OF KAYA?, Kaya Limited, 23/C, Mahal Industrial Estate, Mahakali Caves Road, Near Paper Box Lane, Andheri (East), Mumbai – 400093, Email: info@kaya.in"
+        cleaned = clean_address_text(raw)
+        assert not cleaned.startswith("WHAT IS")
+        assert cleaned.startswith("23/C, Mahal Industrial Estate")
+        assert cleaned.endswith("400093")
+        assert looks_like_street_address(cleaned) is True
+
+    def test_bikanervala_strips_legal_name_and_double_commas(self):
+        raw = "Bikanervala Foods Pvt. Ltd., A-28, Lawrence Road, Industrial Area,, New Delhi, 110035"
+        cleaned, legal = split_leading_legal_name(raw)
+        assert legal == "Bikanervala Foods Pvt. Ltd."
+        addr = clean_address_text(raw)
+        assert addr == "A-28, Lawrence Road, Industrial Area, New Delhi, 110035"
+        assert ",," not in addr
+        assert looks_like_street_address(addr) is True
+
+    def test_bikanervala_strips_catalogue_contact_menu_words(self):
+        raw = "Catalogue, Contact, A-28, Lawrence Road Industrial Area, Keshav Puram, Shakurpur, New Delhi, Delhi, 110035"
+        addr = clean_address_text(raw)
+        assert addr == "A-28, Lawrence Road Industrial Area, Keshav Puram, Shakurpur, New Delhi, Delhi, 110035"
+        assert looks_like_street_address(addr) is True
+        res = _finalize_result({
+            "address": raw,
+            "city": "New Delhi",
+            "state": "Delhi",
+            "pincode": "110035",
+            "evidence": raw,
+            "confidence": "medium",
+        }, "Bikanervala")
+        assert res["address"].startswith("A-28")
+        assert res["status"] == "found"
+
+    def test_tcns_strips_curly_quotes(self):
+        raw = "‘Piramal Agastya Corporate Park, Building ‘A’, 4th and 5th Floor, Unit No. 401, 403, 501, 502, L.B.S. Road, Kurla, Mumbai - 400070’"
+        cleaned = clean_address_text(raw)
+        assert not cleaned.startswith("‘")
+        assert cleaned.startswith("Piramal Agastya Corporate Park")
+        assert cleaned.endswith("400070")
+        assert looks_like_street_address(cleaned) is True
+
+    def test_street_starts_hash_no_plot(self):
+        assert looks_like_street_address("#54/56 39th A Cross, Bengaluru 560041") is True
+        assert looks_like_street_address("No. 125, Usman Road, Chennai 600017") is True
+        assert looks_like_street_address("Plot 44, Sector 18, Gurugram 122015") is True
+
+    def test_non_street_sentence_downgraded_not_dropped(self):
+        bad = "In accordance with the Consumer Protection Rules, Erode 638057"
+        assert looks_like_street_address(bad) is False
+        res = _finalize_result({
+            "address": bad,
+            "city": "Erode",
+            "state": "Tamil Nadu",
+            "pincode": "638057",
+            "evidence": bad,
+            "confidence": "medium",
+        }, "Milky Mist")
+        assert res["address"] != ""
+        assert res["status"] == "needs_review"
+
+    def test_sri_sri_tattva_legal_name_regression(self):
+        html = """
+        <footer>
+          <p>Registered Office: Sriveda Sattva Pvt. Ltd., #54/56 39th A Cross, 11th Main Road, 4th T Block, Jayanagar, Bangalore, Karnataka, India – 560041</p>
+        </footer>
+        """
+        extracted = extract_indian_address_regex([("https://www.srisritattva.com/pages/contact-us", html)])
+        assert extracted is not None
+        final = _finalize_result(extracted, "Sri Sri Tattva")
+        assert final["address"].startswith("#54/56")
+        assert "Bangalore, Karnataka, India" not in final["address"]
+        assert final["city"] == "Bengaluru"
+        assert final["state"] == "Karnataka"
+        assert final["pincode"] == "560041"
+        assert final["full_address"] == "#54/56 39th A Cross, 11th Main Road, 4th T Block, Jayanagar, Bengaluru, Karnataka 560041"
+        assert final["status"] == "needs_review"
+        assert final["needs_review_reason"] == "legal_name_differs"
+        assert "Sriveda Sattva Pvt. Ltd." in final["evidence"]
+
+    def test_street_only_and_full_address_examples(self):
+        # Khadim
+        khadim_raw = "7th Floor, Tower C, RDB Primarc TechPark, 08 Major Arterial Road , Block - AF, New Town (Rajarhat), Kolkata - INDIA, Kolkata, West Bengal, 700163"
+        k_res = _finalize_result({"address": khadim_raw, "city": "Kolkata", "state": "West Bengal", "pincode": "700163", "evidence": khadim_raw, "confidence": "high"}, "Khadim")
+        assert "Kolkata - INDIA" not in k_res["address"]
+        assert "700163" not in k_res["address"]
+        assert k_res["full_address"].endswith("Kolkata, West Bengal 700163")
+
+        # Wakefit
+        wakefit_raw = "3rd Floor, Umiya Emporium, 97-99,Adugodi, Tavarekere, Opposite forum Mall,Hosur Road, Karnataka, 560029"
+        w_res = _finalize_result({"address": wakefit_raw, "city": "Bengaluru", "state": "Karnataka", "pincode": "560029", "evidence": wakefit_raw, "confidence": "high"}, "Wakefit")
+        assert not w_res["address"].endswith(", Karnataka")
+        assert w_res["full_address"].endswith("Bengaluru, Karnataka 560029")

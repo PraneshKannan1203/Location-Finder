@@ -33,6 +33,12 @@ SHEET_COLUMNS = [
     "Status",
     "Needs Review",
     "Processed At",
+    # Added columns are appended so existing sheets keep their column positions.
+    "Business Type",
+    "Type Confidence",
+    "Type Evidence",
+    "Website Status",
+    "Website Reason",
 ]
 
 SCOPES = [
@@ -90,6 +96,11 @@ def format_sheet_row(
         _clean(result.get("status")),
         "TRUE" if needs_review else "FALSE",
         timestamp,
+        _clean(result.get("business_type")),
+        _clean(result.get("business_type_confidence")),
+        _clean(result.get("business_type_evidence")),
+        _clean(result.get("stage0_status")),
+        _clean(result.get("stage0_reason")),
     ]
 
 
@@ -142,6 +153,10 @@ class SheetsWriter:
         first_row = self.worksheet.row_values(1)
         if not first_row:
             self.worksheet.append_row(SHEET_COLUMNS, value_input_option="USER_ENTERED")
+        elif first_row != SHEET_COLUMNS and SHEET_COLUMNS[: len(first_row)] == first_row:
+            # Sheet was created before the Business Type / Website Status columns existed:
+            # extend its header in place so the new columns are labelled.
+            self.worksheet.update(values=[SHEET_COLUMNS], range_name="A1")
 
     def get_finished_websites(self) -> set[str]:
         """

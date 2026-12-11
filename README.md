@@ -102,7 +102,9 @@ GEMINI_MODEL=gemini-2.5-flash          # Optional — this is the default
 GOOGLE_PLACES_API_KEY=                 # Leave blank to use Nominatim instead
 
 # Web app password (for the browser UI)
-APP_PASSWORD=changeme                  # Set a strong password!
+RESTRICT_LOGIN=false
+APP_EMAIL=
+APP_PASSWORD=
 MAX_FILE_MB=20
 
 # Google Sheets integration (Phase 4 — optional)
@@ -150,13 +152,23 @@ Then open **http://localhost:8000** in your browser.
 
 ### Web UI flow
 
-1. **Sign in** with the password from `APP_PASSWORD` in your `.env` (default: `changeme`).
+1. **Sign in** with the email and password from `APP_EMAIL` and `APP_PASSWORD` when `RESTRICT_LOGIN=true`.
 2. **Drag and drop** a CSV or Excel file onto the upload zone (or click to browse).
 3. Click **Start extraction** — a live progress bar shows Done / Needs Review / Failed counts.
 4. When finished, click **Download results (.xlsx)** to save the Excel file.
 5. If Google Sheets is configured, an **Open Google Sheet** button appears automatically.
 
 > **Tip:** The server keeps running in the background. If you close the browser and return, start a new extraction — previous results are still on disk in the `results/` folder.
+
+### Deploy on Render
+
+The repository includes a `Dockerfile`, `.dockerignore`, and `render.yaml` for a Render Blueprint deployment. The service is configured for Singapore, a persistent 1 GB disk, restricted login, and a single Uvicorn worker.
+
+1. Push the deployment branch to GitHub and connect that branch in Render with **New → Blueprint**.
+2. Enter `GEMINI_API_KEY`, `APP_EMAIL`, and a strong `APP_PASSWORD` when Render asks for the secret values. Keep these values in Render's environment settings; do not commit them to the repository.
+3. Deploy the Blueprint and open the generated `onrender.com` URL.
+
+The disk keeps uploads, result files, and SQLite data across restarts. A disk-backed Render service is paid and runs as a single instance. Avoid deploying this app without the disk: its local files would be lost on restarts.
 
 ---
 
@@ -288,6 +300,44 @@ Run the estimator to see projected time and API cost before processing a large f
 
 ---
 
+## Business Type (B2B / B2C / Services)
+
+Every company that has a working website is classified from the pages the pipeline already fetched (no extra requests).
+
+| Value | Meaning |
+|---|---|
+| `B2B` | Sells products, software or materials mainly to other businesses |
+| `B2C` | Sells products mainly to individual consumers |
+| `Services` | Main offering is a service (consulting, agency, logistics, clinic, ...) |
+| `B2B + B2C` | Clearly does both |
+| `Unknown` | Not enough evidence, or the website is not working. Never guessed |
+
+**How it decides.** A keyword and page-structure score runs first (e.g. "request a demo" -> B2B, "add to cart" / Shopify -> B2C, "our services" -> Services). Gemini is asked only when the keywords are not decisive; it must quote a sentence from the page and the quote is checked in code. If the two disagree the row is reported as `low` confidence with a note.
+
+| Column | Description |
+|---|---|
+| `business_type` | One of the values above |
+| `business_type_confidence` | `high` / `medium` / `low` (keywords alone are never above `medium`) |
+| `business_type_evidence` | The quote or keywords the decision rests on |
+| `business_type_method` | `ai+keywords`, `ai`, `keywords`, `site_unreachable`, `no_content` |
+
+Settings: `CLASSIFY_BUSINESS` (true), `CLASSIFY_AI_MODE` (`auto` / `always` / `never`), `CLASSIFY_CONCURRENCY` (4).
+
+## Website Check Results
+
+`stage0_status` / `stage0_reason` (also `Website Status` / `Website Reason` in Google Sheets):
+
+| Status | Reasons |
+|---|---|
+| `working` | `ok`, `ok_redirected_offsite` (final URL is a different domain: double-check), `ok_ssl_invalid` (site loads but its certificate is broken) |
+| `blocked` | `http_401/403/405/406/429/451`, bot challenge. Site is alive and is still located with a real browser |
+| `parked` | `parked_page`, `redirect_to_parking`, `default_server_page`, `suspended_or_expired`, `under_construction`, `empty_content` |
+| `website_down` | `dns_error`, `connection_refused`, `ssl_error`, `timeout`, `http_404`, `http_410`, `http_5xx`, `soft_404` |
+
+Timeouts, connection errors and 5xx get one slower second check before a site is reported down. Dead-site results are cached for `CACHE_TTL_DAYS_DEAD` (2) days, found results for `CACHE_TTL_DAYS_FOUND` (30); transient failures are never cached.
+
+---
+
 ## Known Limitations
 
 | Limitation | Workaround |
@@ -296,6 +346,8 @@ Run the estimator to see projected time and API cost before processing a large f
 | Some sites (e.g. openai.com, canva.com) block scrapers | Falls back to Nominatim/Places automatically |
 | Nominatim results are less precise than Places | Add `GOOGLE_PLACES_API_KEY` to `.env` |
 | In-memory job store in web app — restart loses progress | Resume is handled by Google Sheets column 1 lookup |
+| Business type is judged from the homepage only; thin or JavaScript-only sites come back `Unknown` or `low` | Review `low` / `Unknown` rows; use `CLASSIFY_AI_MODE=always` for the most accurate answers |
+| Companies that are genuinely both (e.g. an IT-services firm that also sells a product) get one label | The evidence column shows what the call was based on |
 | `domain_cache.json` grows over time | Safe to delete; it is rebuilt on next run |
 
 ---
@@ -307,7 +359,10 @@ Run the estimator to see projected time and API cost before processing a large f
 | `GEMINI_API_KEY` | ✅ Yes | — | Google Gemini API key |
 | `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model name |
 | `GOOGLE_PLACES_API_KEY` | No | *(blank)* | Google Places API key for better fallback |
-| `APP_PASSWORD` | No | `changeme` | Password for the web UI login |
+| `RESTRICT_LOGIN` | No | `false` | Require the configured app email and password |
+| `APP_EMAIL` | Required when `RESTRICT_LOGIN=true` | *(blank)* | Email allowed to sign in |
+| `APP_PASSWORD` | Required when `RESTRICT_LOGIN=true` | *(blank)* | Password for the web UI login |
+| `DATA_DIR` | No | Project folder | Directory for the SQLite database and web app uploads/results |
 | `MAX_FILE_MB` | No | `20` | Max upload size in MB |
 | `GOOGLE_CREDENTIALS_PATH` | No | *(blank)* | Path to service account JSON |
 | `GOOGLE_SHEET_ID` | No | *(blank)* | Google Sheet ID to write results to |

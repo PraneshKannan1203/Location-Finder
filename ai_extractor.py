@@ -46,6 +46,32 @@ Rules:
 """
 
 
+_ADDRESS_WORDS_RE = re.compile(
+    r"registered office|regd\.? office|corporate office|head office|headoffice|head quarter|headquarter|"
+    r"\baddress\b|\bfloor\b|\broad\b|\brd\.|\bstreet\b|\bnagar\b|\bplot no|\bbuilding\b|\btower\b|"
+    r"\bsector\b|\bindustrial (area|estate)\b|\bpark\b.*\b(india|pin)\b|\bcin\s*[:\-]?\s*[lu]\d{5}",
+    re.IGNORECASE,
+)
+
+
+def looks_like_address_text(snippet: str) -> bool:
+    """
+    True if the snippet could plausibly contain a postal address. This replaces the old
+    "must contain a 6-digit pincode" gate, which skipped every site whose address is
+    written without a pincode (or outside India) before Gemini ever saw it.
+    """
+    if re.search(r"\b[1-9]\d{5}\b", snippet):
+        return True
+    if _ADDRESS_WORDS_RE.search(snippet):
+        return True
+    try:
+        from extractors import INDIAN_STATES
+        low = snippet.lower()
+        return any(st.lower() in low for st in INDIAN_STATES)
+    except Exception:
+        return False
+
+
 def _norm_ws(s: str) -> str:
     return re.sub(r"\s+", " ", (s or "")).strip().lower()
 
@@ -69,18 +95,30 @@ def _is_quota_error(exc: Exception) -> bool:
     return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "QUOTA" in msg
 
 
-async def extract_with_gemini(
+async def extract_with_gemini_with_reason(
     snippet: str,
     source_url: str,
     max_retries: int = 2,
-) -> Optional[dict[str, Any]]:
+) -> tuple[Optional[dict[str, Any]], str]:
     """
     Call Gemini Flash on the small snippet.
-    Returns extracted dict with source='ai', or None if NOT_FOUND / invalid evidence.
+    Returns (extracted_dict_or_None, reason).
+    Logs snippet length and outcome (NOT_FOUND, rejected evidence, or error type+msg).
     Raises QuotaExhaustedError on 429/quota errors after backoff.
     """
-    if not GEMINI_API_KEY or not snippet.strip():
-        return None
+    snip_len = len(snippet or "")
+    if not GEMINI_API_KEY:
+        reason = "ai_skipped: GEMINI_API_KEY not set"
+        print(f"    [Stage 3 AI] {source_url} -> snippet_len={snip_len}, {reason}")
+        return None, reason
+    if not snippet.strip():
+        reason = "ai_skipped: empty snippet"
+        print(f"    [Stage 3 AI] {source_url} -> snippet_len=0, {reason}")
+        return None, reason
+    if not looks_like_address_text(snippet):
+        reason = "ai_skipped_no_address_signal"
+        print(f"    [Stage 3 AI] {source_url} -> snippet_len={snip_len}, {reason}")
+        return None, reason
 
     client = genai.Client(
         api_key=GEMINI_API_KEY,
@@ -105,13 +143,17 @@ async def extract_with_gemini(
             parsed = AIAddressResult.model_validate_json(raw)
 
             if parsed.evidence.strip().upper() == "NOT_FOUND" or not parsed.address:
-                return None
+                reason = f"ai_NOT_FOUND (snippet_len={snip_len})"
+                print(f"    [Stage 3 AI] {source_url} -> {reason}")
+                return None, reason
 
             if not verify_evidence_in_snippet(parsed.evidence, snippet):
-                # Reject hallucinated / ungrounded quote
-                return None
+                reason = f"ai_evidence_rejected (snippet_len={snip_len})"
+                print(f"    [Stage 3 AI] {source_url} -> {reason}")
+                return None, reason
 
             confidence = "medium" if (parsed.city or parsed.pincode) else "low"
+            print(f"    [Stage 3 AI] {source_url} -> succeeded (snippet_len={snip_len}, conf={confidence})")
             return {
                 "company_name": "",
                 "address": parsed.address,
@@ -124,7 +166,7 @@ async def extract_with_gemini(
                 "source_url": source_url,
                 "evidence": parsed.evidence[:300],
                 "confidence": confidence,
-            }
+            }, "ai_ok"
         except Exception as exc:
             last_exc = exc
             if _is_quota_error(exc):
@@ -133,9 +175,19 @@ async def extract_with_gemini(
                     await asyncio.sleep(delay)
                     continue
                 raise QuotaExhaustedError(str(exc)[:200]) from exc
-            # Non-quota error: do not spin
-            return None
+            reason = f"ai_error: {type(exc).__name__}: {str(exc)[:140]}"
+            print(f"    [Stage 3 AI] {source_url} -> snippet_len={snip_len}, {reason}")
+            return None, reason
 
     if last_exc and _is_quota_error(last_exc):
         raise QuotaExhaustedError(str(last_exc)[:200])
-    return None
+    return None, "ai_unknown_error"
+
+
+async def extract_with_gemini(
+    snippet: str,
+    source_url: str,
+    max_retries: int = 2,
+) -> Optional[dict[str, Any]]:
+    res, _ = await extract_with_gemini_with_reason(snippet, source_url, max_retries=max_retries)
+    return res

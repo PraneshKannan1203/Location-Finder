@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: company-location-finder
+    runtime: docker
+    plan: starter
+    region: singapore
+    healthCheckPath: /
+    disk:
+      name: company-location-finder-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: RESTRICT_LOGIN
+        value: "true"
+      - key: USE_PLACES
+        value: "false"
+      - key: APP_PASSWORD
+        sync: false
+      - key: APP_EMAIL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
